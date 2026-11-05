@@ -1,7 +1,11 @@
 opencv-python
 matplotlib
 diffusers
+huggingface_hub>=0.34,<1.0
+numpy
+Pillow
 plyfile
+safetensors
 timm
 scipy
 tqdm

@@ -10,12 +10,11 @@ from functools import partial
 
 import numpy as np
 import torch
-import torchvision
 import torch.nn as nn
 import torchvision.transforms as T
 from diffusers import AutoencoderKL
 from PIL import Image
-from timm.models.layers import Mlp
+from timm.layers import Mlp
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.data import DataLoader
 from torchvision.transforms import (
@@ -47,7 +46,9 @@ from taesd import TAESD
 
 
 def get_parser():
-    parser = argparse.ArgumentParser(add_help=False)
+    parser = argparse.ArgumentParser(
+        description="Train Eff-GRot for category-agnostic rotation estimation."
+    )
 
     parser.add_argument("--exp_name", default="test", type=str)
     parser.add_argument("--output_dir", default="./ckpts", type=str)
@@ -68,12 +69,12 @@ def get_parser():
     parser.add_argument(
         "--pretrained_weights",
         choices=["mae", "dino_small", "dinov2_small", "dinov2_base"],
-        default=None,
+        default="dino_small",
     )
     parser.add_argument(
         "--vae_backbone",
         choices=["taesd", "stable_diffusion", "dinov2", "resnet50"],
-        default="taesd",
+        default="stable_diffusion",
     )
 
     parser.add_argument("--lr", default=1e-3, type=float)
@@ -278,7 +279,7 @@ class ViewEncoder(torch.nn.Module):
             self.forward_fn = self._forward_taesd
         elif backbone == "stable_diffusion":
             self.encoder = AutoencoderKL.from_pretrained(
-                "runwayml/stable-diffusion-v1-5"
+                "stable-diffusion-v1-5/stable-diffusion-v1-5", subfolder="vae"
             )
             self.forward_fn = self._forward_stable_diffusion
         else:
@@ -649,7 +650,7 @@ class L2Loss(nn.Module):
 
 def get_latent_dim(img_size):
     with torch.no_grad():
-        vae = TAESD()
+        vae = TAESD(encoder_path=None, decoder_path=None)
         img = torch.rand(1, 3, img_size, img_size)
         latent = vae.encoder(img)
         latent = torch.flatten(latent, start_dim=1)
@@ -762,21 +763,25 @@ def ConvertToRGB_white(img):
 
 
 def load_sun397_backgrounds(root, img_size, num_backgrounds=2000, train_split=1500):
-    sun397 = torchvision.datasets.SUN397(
-        root=os.path.join(root, "Datasets", "SUN397"),
-        transform=Compose([Resize((img_size, img_size), antialias=True), ToTensor()]),
+    # Any folder of SUN397 images works (original archive layout or a flat export).
+    sun397_dir = os.path.join(root, "Datasets", "SUN397")
+    image_paths = sorted(
+        os.path.join(dirpath, file)
+        for dirpath, _, files in os.walk(sun397_dir)
+        for file in files
+        if file.lower().endswith((".jpg", ".jpeg", ".png"))
     )
+    if not image_paths:
+        raise FileNotFoundError(f"Couldn't find any background images in {sun397_dir}.")
 
-    num_backgrounds = min(num_backgrounds, len(sun397))
-    background_indices = random.sample(range(len(sun397)), num_backgrounds)
+    transform = Compose([Resize((img_size, img_size), antialias=True), ToTensor()])
+    num_backgrounds = min(num_backgrounds, len(image_paths))
+    background_paths = random.sample(image_paths, num_backgrounds)
+    background_images = [
+        transform(Image.open(path).convert("RGB")) for path in background_paths
+    ]
 
-    train_background_indices = background_indices[:train_split]
-    val_background_indices = background_indices[train_split:]
-
-    train_background_images = [sun397[i][0] for i in train_background_indices]
-    val_background_images = [sun397[i][0] for i in val_background_indices]
-
-    return train_background_images, val_background_images
+    return background_images[:train_split], background_images[train_split:]
 
 
 ##############################################################
@@ -790,7 +795,7 @@ def main(args):
         args (argparse.Namespace): Command-line arguments.f
 
     """
-    root = "../Few-shot-Pose"
+    root = "."
 
     img_size = (args.img_size, args.img_size)
 
@@ -1031,8 +1036,6 @@ def main(args):
         pose_dim=pose_dim,
         encoder=args.encoder,
         latent_dim=latent_dim,
-        scale_predictor=args.scale_pose,
-        refinement_steps=args.refinement_steps,
         concat_pose=args.concat_pose,
     )
 

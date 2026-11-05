@@ -133,7 +133,7 @@ class GsoDataset(CustomDataset):
             if os.path.exists(f"{obj_dir}/rgba_128") and self.img_size <= 128:
                 image_dir = f"{obj_dir}/rgba_128"
             else:
-                image_dir = f"{obj_dir}/rgba"
+                image_dir = f"{obj_dir}/rgb"
 
             pose_dir = f"{obj_dir}/pose"
             image_files = os.listdir(image_dir)
@@ -149,7 +149,12 @@ class GsoDataset(CustomDataset):
     def __getitem__(self, idx):
         image_path, pose_path, obj_name = self.samples[idx]
 
-        image = Image.open(image_path)
+        if "/rgb/" in image_path:
+            image = rgba_from_rgb_and_mask(
+                image_path, size=128 if self.img_size <= 128 else None
+            )
+        else:
+            image = Image.open(image_path)
         pose = torch.tensor(np.loadtxt(pose_path).reshape(4, 4), dtype=torch.float32)
         pose = gso_org_transform(pose[:3, :])
 
@@ -243,6 +248,20 @@ class ShapeNetDataset(CustomDataset):
 
     def get_name(self):
         return "ShapeNet"
+
+
+def rgba_from_rgb_and_mask(image_path, size=None):
+    """Build an RGBA image with the object mask as alpha from the GSO renders.
+
+    With size=128 this reproduces the cached rgba_128 images exactly.
+    """
+    image = Image.open(image_path).convert("RGBA")
+    mask = Image.open(image_path.replace("/rgb/", "/mask/")).convert("L")
+    if size is not None:
+        image = image.resize((size, size), Image.Resampling.LANCZOS)
+        mask = mask.resize((size, size), Image.Resampling.LANCZOS)
+    image.putalpha(mask)
+    return image
 
 
 def gso_org_transform(pose_matrix):
@@ -583,7 +602,7 @@ def egocentric_to_allocentric(ego_pose, cam_ray=(0, 0, 1.0)):
     return allo_pose
 
 
-def get_yolo_detections(base_dir="Datasets/yolo_detection/yolo_detection/val"):
+def get_yolo_detections(base_dir="assets/yolo_detection"):
     file_paths_dict = {}
 
     for root, dirs, _ in os.walk(base_dir):

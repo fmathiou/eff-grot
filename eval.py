@@ -4,6 +4,7 @@ from collections import defaultdict
 from functools import partial
 
 import torch
+from safetensors.torch import load_file
 from torchvision.transforms import Compose, Resize, ToTensor
 
 from dataset import CO3DDataset, LinemodDataset
@@ -15,22 +16,47 @@ from main import (
 )
 
 
-def get_parser():
-    parser = argparse.ArgumentParser(add_help=False)
+# Evaluation settings used in the paper; any of them can be overridden from the command line.
+DATASET_DEFAULTS = {
+    "linemod": dict(n_reference=64, use_allo=True, fps=True, in_plane_aug=True),
+    "co3d": dict(n_reference=19, use_allo=False, fps=False, in_plane_aug=False),
+}
 
-    parser.add_argument("--model", default=None, type=str)
+
+def get_parser():
+    parser = argparse.ArgumentParser(
+        description="Evaluate a trained Eff-GRot checkpoint."
+    )
+
+    checkpoint_group = parser.add_mutually_exclusive_group(required=True)
+    checkpoint_group.add_argument(
+        "--checkpoint",
+        default=None,
+        type=str,
+        help=(
+            "Path to compatible Eff-GRot weights: Safetensors, a plain PyTorch "
+            "state dictionary, or a full training checkpoint."
+        ),
+    )
+    checkpoint_group.add_argument(
+        "--model",
+        default=None,
+        type=str,
+        help="Experiment directory under --ckpt_dir (legacy interface).",
+    )
+    parser.add_argument("--ckpt_dir", default="./ckpts", type=str)
     parser.add_argument("--img_size", default=64, type=int)
     parser.add_argument("--embed_dim", default=256, type=int)
     parser.add_argument("--depth", default=6, type=int)
     parser.add_argument(
         "--degree",
         nargs="+",
-        default=[5],
+        default=[15],
         type=float,
         help="Rotation accuracy thresholds in degrees",
     )
     parser.add_argument("--num_heads", default=4, type=int)
-    parser.add_argument("--n_reference", type=int, required=True)
+    parser.add_argument("--n_reference", default=None, type=int)
 
     parser.add_argument(
         "--dataset",
@@ -40,20 +66,24 @@ def get_parser():
     parser.add_argument(
         "--pretrained_weights",
         choices=["mae", "dino_small", "dinov2_base"],
-        default=None,
+        default="dino_small",
     )
     parser.add_argument(
         "--vae",
         choices=["taesd", "stable_diffusion"],
-        default="taesd",
+        default="stable_diffusion",
     )
 
     parser.add_argument("--mask_background", action="store_true")
     parser.add_argument("--verbose", action="store_true")
-    parser.add_argument("--use_allo", action="store_true")
-    parser.add_argument("--fps", action="store_true")
+    parser.add_argument(
+        "--use_allo", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument("--fps", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--quat", action="store_true")
-    parser.add_argument("--in_plane_aug", action="store_true")
+    parser.add_argument(
+        "--in_plane_aug", action=argparse.BooleanOptionalAction, default=None
+    )
     parser.add_argument("--n_init", default=8, type=int)
     parser.add_argument("--eval_times", default=1, type=int)
 
@@ -115,11 +145,16 @@ def main(args):
         latent_dim=latent_dim,
     )
 
-    if args.model is not None:
-        state_dict = torch.load(
-            f"Pose_results/{args.model}/checkpoint.pth",
-            map_location=device,
-        )["model_state_dict"]
+    checkpoint_path = args.checkpoint
+    if checkpoint_path is None and args.model is not None:
+        checkpoint_path = f"{args.ckpt_dir}/{args.model}/checkpoint.pth"
+
+    if checkpoint_path is not None:
+        if checkpoint_path.endswith(".safetensors"):
+            state_dict = load_file(checkpoint_path, device="cpu")
+        else:
+            checkpoint = torch.load(checkpoint_path, map_location="cpu")
+            state_dict = checkpoint.get("model_state_dict", checkpoint)
         model.load_state_dict(state_dict, strict=True)
 
     model.to(device)
@@ -199,7 +234,7 @@ def main(args):
         f"Evaluating on {len(query_dataset.indices_dict)} {query_dataset.get_name()} objects:"
     )
     print(transform)
-    print("Model used:", args.model)
+    print("Checkpoint used:", checkpoint_path)
     print("Encoder used:", args.vae)
     print("Number of references:", args.n_reference)
 
@@ -212,6 +247,7 @@ def main(args):
             query_dataset,
             args.n_reference,
             batch_size=1,
+            device=device,
             verbose=args.verbose,
             degree=args.degree,
             fps=args.fps,
@@ -231,4 +267,7 @@ def main(args):
 if __name__ == "__main__":
     parser = get_parser()
     args = parser.parse_args()
+    for key, value in DATASET_DEFAULTS[args.dataset].items():
+        if getattr(args, key) is None:
+            setattr(args, key, value)
     main(args)

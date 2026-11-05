@@ -6,3 +6,5 @@ models
 runwayml
 pyrightconfig.json
 *.pth
+*.safetensors
+MODEL_CARD.md
